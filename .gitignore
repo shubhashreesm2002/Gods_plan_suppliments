@@ -6,3 +6,4 @@ server/data/*.tmp
 server/uploads/*
 !server/uploads/.gitkeep
 server/.env
+.netlify/

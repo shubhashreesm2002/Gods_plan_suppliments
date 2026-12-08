@@ -1,7 +1,8 @@
 // Tiny JSON database with two backends:
 //  - file (default): server/data/db.json, written atomically; uploads in server/uploads.
 //  - remote (serverless, e.g. Netlify Blobs): the whole document is loaded at the start of each
-//    request with hydrate() and written back afterwards with flush() if anything changed.
+//    request and written back conditionally afterwards if anything changed.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -16,10 +17,10 @@ function initial() {
   const now = new Date().toISOString();
   return {
     meta: { secret: crypto.randomBytes(32).toString('hex'), createdAt: now },
-    categories: seed.categories,
-    products: seed.products.map((p) => ({ ...p, active: true, createdAt: now })),
+    categories: structuredClone(seed.categories),
+    products: structuredClone(seed.products).map((p) => ({ ...p, active: true, createdAt: now })),
     reviews: seed.reviews.map((r, i) => ({ id: `r${i + 1}`, ...r, verified: true, createdAt: now })),
-    coupons: seed.coupons,
+    coupons: structuredClone(seed.coupons),
     users: [],
     orders: [],
     subscribers: [],
@@ -28,32 +29,30 @@ function initial() {
 }
 
 let data;
-let remote = null; // { getData, setData, getUpload, putUpload }
-let dirty = false;
+const remote = new AsyncLocalStorage();
 
-/** Switch to a remote backend (serverless). Call hydrate() before each request. */
-export function useRemote(adapter) {
-  remote = adapter;
-  data = undefined;
-}
+export class StoreConflict extends Error {}
 
-export async function hydrate() {
-  const doc = await remote.getData();
-  dirty = false;
-  if (doc) data = doc;
-  else { data = initial(); dirty = true; }
-}
-
-export async function flush() {
-  if (remote && dirty) {
-    await remote.setData(data);
-    dirty = false;
-  }
+export async function withRemote(adapter, handle, { loadData = true } = {}) {
+  const snapshot = loadData ? await adapter.getData() : null;
+  const state = { adapter, data: loadData ? snapshot?.data ?? initial() : null, dirty: false };
+  return remote.run(state, async () => {
+    const response = await handle();
+    if (state.dirty && response.statusCode < 500) {
+      const result = await adapter.setData(state.data, snapshot?.etag);
+      if (!result.modified) throw new StoreConflict();
+    }
+    return response;
+  });
 }
 
 export function load() {
+  const state = remote.getStore();
+  if (state) {
+    if (!state.data) throw new Error('Database not hydrated for this request.');
+    return state.data;
+  }
   if (data) return data;
-  if (remote) throw new Error('Database not hydrated for this request.');
   if (fs.existsSync(DB_FILE)) {
     data = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
   } else {
@@ -64,7 +63,8 @@ export function load() {
 }
 
 export function save() {
-  if (remote) { dirty = true; return; }
+  const state = remote.getStore();
+  if (state) { state.dirty = true; return; }
   fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
   const tmp = `${DB_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
@@ -81,14 +81,15 @@ export function id(prefix = '') {
 
 // ---------- uploaded images ----------
 export async function putUpload(name, buf, contentType) {
-  if (remote) return remote.putUpload(name, buf, contentType);
+  const state = remote.getStore();
+  if (state) return state.adapter.putUpload(name, buf, contentType);
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
 }
 
 /** Returns { buf, contentType } or null. Only used with a remote backend (file mode uses express.static). */
 export async function getUpload(name) {
-  return remote ? remote.getUpload(name) : null;
+  return remote.getStore()?.adapter.getUpload(name) ?? null;
 }
 
-export const isRemote = () => Boolean(remote);
+export const isRemote = () => Boolean(remote.getStore());

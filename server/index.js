@@ -1,21 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import { db, save, id, putUpload, getUpload, isRemote, UPLOAD_DIR } from './db.js';
 import { quote } from './pricing.js';
 import { hashPassword, verifyPassword, issueToken, publicUser, attachUser, requireUser, requireAdmin } from './auth.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const isMain = Boolean(process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url);
 const envFile = path.join(here, '.env');
-if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+if (isMain && fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const PORT = Number(process.env.PORT) || 4000;
 const CLIENT_DIST = path.join(here, '..', 'client', 'dist');
 
 // ---------- bootstrap admin account from server/.env ----------
-export function ensureAdmin() {
+function ensureAdmin() {
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD || '';
   if (!email || password.length < 8) return;
@@ -23,15 +24,14 @@ export function ensureAdmin() {
   if (!store.users.some((u) => u.email === email)) {
     store.users.push({ id: id('u_'), name: 'Store Admin', email, phone: '', role: 'admin', password: hashPassword(password), addresses: [], wishlist: [], createdAt: new Date().toISOString() });
     save();
-    console.log(`Admin account ready: ${email}`);
   }
 }
-if (!process.env.SERVERLESS) ensureAdmin();
 
 // ---------- helpers ----------
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_RE = /^[6-9]\d{9}$/;
 const PIN_RE = /^[1-9]\d{5}$/;
+const demoPayments = () => !isRemote() && process.env.ENABLE_DEMO_PAYMENTS === '1';
 const STATUSES = ['pending_payment', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled'];
 const str = (v, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
@@ -74,23 +74,34 @@ function orderView(o) {
 
 function canSeeOrder(req, order) {
   if (req.user && (req.user.role === 'admin' || order.userId === req.user.id)) return true;
-  const key = req.get('x-order-key') || req.query.key;
+  const key = req.get('x-order-key');
   return Boolean(key) && key === order.accessKey;
 }
 
 // ---------- app ----------
 const app = express();
 app.disable('x-powered-by');
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store').set('X-Content-Type-Options', 'nosniff');
+  next();
+});
 app.use(express.json({ limit: '6mb' }));
-app.use(attachUser);
 
 const api = express.Router();
 
 api.get('/health', (_req, res) => res.json({ ok: true }));
+api.get('/store-config', (_req, res) => res.json({ demoPayments: demoPayments() }));
+
+function cacheCatalog(req, res) {
+  if (req.originalUrl.includes('?')) return;
+  res.set('Cache-Control', 'public, max-age=0, must-revalidate');
+  res.set('Netlify-CDN-Cache-Control', 'public, s-maxage=30, durable');
+}
 
 // Catalogue
-api.get('/categories', (_req, res) => {
+api.get('/categories', (req, res) => {
   const store = db();
+  cacheCatalog(req, res);
   res.json(store.categories.map((c) => ({ ...c, count: store.products.filter((p) => p.active !== false && p.category === c.id).length })));
 });
 
@@ -107,6 +118,7 @@ api.get('/products', (req, res) => {
   }
   if (min) list = list.filter((p) => p.variants.some((v) => v.price >= Number(min)));
   if (max) list = list.filter((p) => p.variants.some((v) => v.price <= Number(max)));
+  cacheCatalog(req, res);
   res.json({ products: list, brands: [...new Set(store.products.filter((p) => p.active !== false).map((p) => p.brand))], sort: sort || 'featured' });
 });
 
@@ -116,8 +128,15 @@ api.get('/products/:slug', (req, res) => {
   if (!p) return res.status(404).json({ error: 'Product not found.' });
   const reviews = store.reviews.filter((r) => r.productId === p.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const related = store.products.filter((x) => x.id !== p.id && x.active !== false).map((x) => productView(x, store));
-  res.json({ product: productView(p, store), reviews, related });
+  cacheCatalog(req, res);
+  res.json({ product: productView(p, store), reviews: reviews.map(reviewView), related });
 });
+
+function reviewView({ userId, ...review }) {
+  return review;
+}
+
+api.use(attachUser);
 
 api.post('/products/:id/reviews', requireUser, (req, res) => {
   const store = db();
@@ -131,7 +150,7 @@ api.post('/products/:id/reviews', requireUser, (req, res) => {
   const review = { id: id('r_'), productId: p.id, userId: req.user.id, name: req.user.name, city: str(req.body?.city, 60), rating, text, verified, createdAt: new Date().toISOString() };
   store.reviews.push(review);
   save();
-  res.status(201).json(review);
+  res.status(201).json(reviewView(review));
 });
 
 // Cart & coupons
@@ -141,6 +160,7 @@ api.post('/cart/quote', (req, res) => {
 
 // Auth
 api.post('/auth/register', (req, res) => {
+  ensureAdmin();
   const store = db();
   const name = str(req.body?.name, 80);
   const email = str(req.body?.email, 120).toLowerCase();
@@ -149,7 +169,7 @@ api.post('/auth/register', (req, res) => {
   if (name.length < 2) return res.status(400).json({ error: 'Please enter your name.' });
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
   if (phone && !PHONE_RE.test(phone)) return res.status(400).json({ error: 'Enter a 10-digit Indian mobile number.' });
-  if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  if (password.length < 8 || password.length > 256) return res.status(400).json({ error: 'Password must be between 8 and 256 characters.' });
   if (store.users.some((u) => u.email === email)) return res.status(409).json({ error: 'An account with this email already exists. Try logging in.' });
   const user = { id: id('u_'), name, email, phone, role: 'customer', password: hashPassword(password), addresses: [], wishlist: [], createdAt: new Date().toISOString() };
   store.users.push(user);
@@ -158,10 +178,11 @@ api.post('/auth/register', (req, res) => {
 });
 
 api.post('/auth/login', (req, res) => {
+  ensureAdmin();
   const email = str(req.body?.email, 120).toLowerCase();
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const user = db().users.find((u) => u.email === email);
-  if (!user || !verifyPassword(password, user.password)) return res.status(401).json({ error: 'Email or password is incorrect.' });
+  if (password.length > 256 || !user || !verifyPassword(password, user.password)) return res.status(401).json({ error: 'Email or password is incorrect.' });
   res.json({ token: issueToken(user), user: publicUser(user) });
 });
 
@@ -214,12 +235,13 @@ api.post('/orders', (req, res) => {
   if (!PIN_RE.test(address.pincode)) fieldErrors.pincode = 'Enter a valid 6-digit PIN code.';
   if (!paymentMethod) fieldErrors.paymentMethod = 'Choose a payment method.';
   if (Object.keys(fieldErrors).length) return res.status(400).json({ error: 'Please fix the highlighted fields.', fieldErrors });
+  if (paymentMethod === 'online' && !demoPayments()) return res.status(400).json({ error: 'Online payments are unavailable. Please choose cash on delivery.' });
 
   const q = quote(store, body.items, body.coupon);
   if (!q.lines.length) return res.status(400).json({ error: 'Your cart is empty.' });
   if (q.errors.length) return res.status(409).json({ error: q.errors[0].error, quote: q });
   if (q.couponError) return res.status(400).json({ error: q.couponError, quote: q });
-  if (paymentMethod === 'cod' && q.total > 10000) return res.status(400).json({ error: 'Cash on delivery is available for orders up to ₹10,000. Please pay online.' });
+  if (paymentMethod === 'cod' && q.total > 10000) return res.status(400).json({ error: 'Cash on delivery is available for orders up to ₹10,000.' });
 
   // reserve stock
   for (const line of q.lines) {
@@ -265,6 +287,7 @@ api.get('/orders/:id', (req, res) => {
 // Demo payment gateway: marks an online order as paid or failed.
 // Swap this for a real gateway (Razorpay / Stripe) webhook in production.
 api.post('/orders/:id/pay', (req, res) => {
+  if (!demoPayments()) return res.status(403).json({ error: 'Demo payments are disabled.' });
   const store = db();
   const order = store.orders.find((o) => o.id === req.params.id);
   if (!order || !canSeeOrder(req, order)) return res.status(404).json({ error: 'Order not found.' });
@@ -294,13 +317,12 @@ api.post('/orders/:id/cancel', (req, res) => {
   res.json(orderView(order));
 });
 
-api.get('/track', (req, res) => {
-  const number = str(req.query.order, 30).toUpperCase();
-  const phone = str(req.query.phone, 15);
+api.post('/track', (req, res) => {
+  const number = str(req.body?.order, 30).toUpperCase();
+  const phone = str(req.body?.phone, 15);
   const order = db().orders.find((o) => o.number === number && o.customer.phone === phone);
   if (!order) return res.status(404).json({ error: 'No order matches that order number and phone.' });
-  const { customer, address, accessKey, userId, ...rest } = order;
-  res.json({ ...rest, city: address.city });
+  res.json({ number: order.number, status: order.status, total: order.total, itemCount: order.items.length, city: order.address.city });
 });
 
 // Newsletter & contact
@@ -450,10 +472,17 @@ admin.delete('/products/:id', (req, res) => {
 });
 
 admin.post('/upload', async (req, res) => {
-  const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(req.body?.dataUrl || '');
+  const data = req.body?.dataUrl;
+  const match = typeof data === 'string' && /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(data);
   if (!match) return res.status(400).json({ error: 'Upload a PNG, JPG or WebP image.' });
   const buf = Buffer.from(match[2], 'base64');
   if (buf.length > 4 * 1024 * 1024) return res.status(413).json({ error: 'Image must be under 4 MB.' });
+  const validImage = {
+    png: buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a',
+    jpeg: buf.subarray(0, 3).toString('hex') === 'ffd8ff',
+    webp: buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP',
+  };
+  if (!validImage[match[1]]) return res.status(400).json({ error: 'Image contents do not match the selected file type.' });
   const file = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${match[1] === 'jpeg' ? 'jpg' : match[1]}`;
   await putUpload(file, buf, `image/${match[1]}`);
   res.status(201).json({ url: `/uploads/${file}` });
@@ -466,15 +495,18 @@ api.use('/admin', admin);
 api.use((_req, res) => res.status(404).json({ error: 'Not found.' }));
 
 app.use('/api', api);
-app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d' }));
+if (isMain) app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d' }));
 app.get('/uploads/:file', async (req, res) => {
   const hit = isRemote() && /^[\w.-]+$/.test(req.params.file) ? await getUpload(req.params.file) : null;
   if (!hit) return res.status(404).end();
-  res.set('Cache-Control', 'public, max-age=604800, immutable').type(hit.contentType || 'application/octet-stream').send(hit.buf);
+  const type = ['image/png', 'image/jpeg', 'image/webp'].includes(hit.contentType) ? hit.contentType : 'application/octet-stream';
+  res.set('X-Content-Type-Options', 'nosniff')
+    .set('Cache-Control', 'public, max-age=604800, immutable')
+    .set('Netlify-CDN-Cache-Control', 'public, s-maxage=604800, durable').type(type).send(hit.buf);
 });
 
 // Serve the built React app in production.
-if (fs.existsSync(CLIENT_DIST)) {
+if (isMain && fs.existsSync(CLIENT_DIST)) {
   app.use(express.static(CLIENT_DIST, { maxAge: '1h', index: false }));
   app.get(/^(?!\/api|\/uploads).*/, (_req, res) => res.sendFile(path.join(CLIENT_DIST, 'index.html')));
 }
@@ -483,11 +515,12 @@ if (fs.existsSync(CLIENT_DIST)) {
 app.use((err, _req, res, _next) => {
   if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large.' });
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON.' });
-  console.error(err);
+  console.error('Express request failed:', err?.name);
   res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
 
-if (process.env.NODE_ENV !== 'test' && !process.env.SERVERLESS) {
+if (isMain && process.env.NODE_ENV !== 'test') {
+  ensureAdmin();
   app.listen(PORT, () => console.log(`Gods Plan API running on http://localhost:${PORT}`));
 }
 

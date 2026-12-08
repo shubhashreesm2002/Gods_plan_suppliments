@@ -45,8 +45,10 @@ export default function Icon({ name, size = 22, stroke = 2, className, fill = 'n
       strokeLinejoin="round"
       aria-hidden={title ? undefined : true}
       role={title ? 'img' : undefined}
-      dangerouslySetInnerHTML={{ __html: (title ? `<title>${title}</title>` : '') + (PATHS[name] || '') }}
-    />
+    >
+      {title && <title>{title}</title>}
+      <g dangerouslySetInnerHTML={{ __html: PATHS[name] || '' }} />
+    </svg>
   );
 }
 

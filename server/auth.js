@@ -27,13 +27,14 @@ export function issueToken(user) {
 }
 
 export function readToken(token) {
-  if (!token || !token.includes('.')) return null;
-  const [payload, sig] = token.split('.');
+  const match = /^([\w-]{1,512})\.([\w-]{43})$/.exec(token || '');
+  if (!match) return null;
+  const [, payload, sig] = match;
   const expected = sign(payload);
   if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (data.exp < Date.now()) return null;
+    if (!Number.isFinite(data?.exp) || data.exp <= Date.now() || typeof data.sub !== 'string') return null;
     return data;
   } catch {
     return null;

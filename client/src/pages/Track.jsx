@@ -20,7 +20,7 @@ export default function Track() {
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true); setError(''); setResult(null);
-            try { setResult(await api(`/track?order=${encodeURIComponent(num.trim())}&phone=${encodeURIComponent(phone)}`)); }
+            try { setResult(await api('/track', { method: 'POST', body: { order: num.trim(), phone } })); }
             catch (err) { setError(err.message); }
             setBusy(false);
           }}
@@ -39,7 +39,7 @@ export default function Track() {
               <span className={`status-pill ${result.status}`}>{STATUS_LABEL[result.status]}</span>
             </div>
             {result.status !== 'cancelled' && result.status !== 'pending_payment' && <Timeline status={result.status} />}
-            <p className="muted" style={{ margin: 0 }}>{result.items.length} item(s) · {inr(result.total)} · delivering to {result.city}</p>
+            <p className="muted" style={{ margin: 0 }}>{result.itemCount} item(s) · {inr(result.total)} · delivering to {result.city}</p>
           </section>
         )}
       </div>

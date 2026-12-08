@@ -16,18 +16,25 @@ export const orderKey = (orderId) => JSON.parse(localStorage.getItem(ORDER_KEYS)
 export async function api(path, { method = 'GET', body, orderId } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const token = getToken();
+  const publicRead = method === 'GET' && /^\/(?:categories|store-config|products(?:\/[^/?]+)?)(?:\?.*)?$/.test(path);
+  const token = publicRead ? null : getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   const key = orderId && orderKey(orderId);
   if (key) headers['X-Order-Key'] = key;
   let res;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(`/api${path}`, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      signal: publicRead ? AbortSignal.timeout(12000) : undefined,
+    });
   } catch {
     throw Object.assign(new Error('Cannot reach the store right now. Check your connection and try again.'), { status: 0 });
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status, data });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data === null) {
+    const message = res.status >= 500 || data === null ? 'The store is temporarily unavailable. Please try again.' : data.error || 'Something went wrong.';
+    throw Object.assign(new Error(message), { status: res.status, data });
+  }
   return data;
 }
 

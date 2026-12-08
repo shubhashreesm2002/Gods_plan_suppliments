@@ -36,13 +36,17 @@ export default function Checkout() {
   const toast = useToast();
   const navigate = useNavigate();
   const [f, setF] = useState(blank);
-  const [pay, setPay] = useState('online');
+  const [pay, setPay] = useState('cod');
+  const [demoPayments, setDemoPayments] = useState(false);
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState('');
   const [busy, setBusy] = useState(false);
   const { quote } = cart;
 
   useEffect(() => { document.title = 'Checkout — Gods Plan Supplement'; }, []);
+  useEffect(() => {
+    api('/store-config').then((config) => setDemoPayments(config.demoPayments === true)).catch(() => {});
+  }, []);
   useEffect(() => {
     if (!user) return;
     const a = user.addresses?.[0] || {};
@@ -74,6 +78,7 @@ export default function Checkout() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (pay === 'cod' && codBlocked) return;
     setFormError('');
     const errs = validate(f, pay);
     setErrors(errs);
@@ -153,15 +158,16 @@ export default function Checkout() {
           <section className="panel">
             <h2>3. PAYMENT</h2>
             <div className="pay-opts" role="radiogroup">
-              <label className={`pay-opt ${pay === 'online' ? 'is-active' : ''}`}>
+              {demoPayments && <label className={`pay-opt ${pay === 'online' ? 'is-active' : ''}`}>
                 <input type="radio" name="pay" value="online" checked={pay === 'online'} onChange={() => setPay('online')} />
-                <div><b>Pay online — UPI, cards, net banking</b><span>Secure payment gateway. Your order is confirmed instantly.</span></div>
-              </label>
+                <div><b>Demo online payment</b><span>Simulates a payment without charging you.</span></div>
+              </label>}
               <label className={`pay-opt ${pay === 'cod' ? 'is-active' : ''}`} style={codBlocked ? { opacity: 0.5 } : undefined}>
                 <input type="radio" name="pay" value="cod" checked={pay === 'cod'} disabled={codBlocked} onChange={() => setPay('cod')} />
                 <div><b>Cash on delivery</b><span>{codBlocked ? 'Available for orders up to ₹10,000.' : 'Pay in cash or UPI when your order arrives.'}</span></div>
               </label>
             </div>
+            {codBlocked && !demoPayments && <p className="muted">Online payments are unavailable. Reduce your cart total to ₹10,000 or less to place a cash-on-delivery order.</p>}
             {errors.paymentMethod && <p className="field-error">{errors.paymentMethod}</p>}
           </section>
         </div>
@@ -182,7 +188,7 @@ export default function Checkout() {
             <CouponBox />
             <div><Totals quote={quote} /></div>
             {formError && <p className="form-error" role="alert">{formError}</p>}
-            <button className="btn btn--gold btn--block" disabled={busy || cart.pricing || quote.errors.length > 0}>
+            <button className="btn btn--gold btn--block" disabled={busy || cart.pricing || quote.errors.length > 0 || (pay === 'cod' && codBlocked)}>
               {busy ? <span className="spinner" /> : pay === 'online' ? `Pay ${inr(quote.total)}` : `Place order · ${inr(quote.total)}`}
             </button>
             <small className="muted">By placing your order you agree to our <Link className="gold" to="/info/terms">terms</Link> and <Link className="gold" to="/info/returns">returns policy</Link>.</small>

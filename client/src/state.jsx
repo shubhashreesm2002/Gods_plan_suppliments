@@ -37,6 +37,7 @@ export const useCatalog = () => useContext(CatalogCtx);
 function CatalogProvider({ children }) {
   const [state, setState] = useState({ products: [], categories: [], loading: true, error: null });
   const load = useCallback(async () => {
+    setState((current) => ({ ...current, loading: true, error: null }));
     try {
       const [p, c] = await Promise.all([api('/products'), api('/categories')]);
       setState({ products: p.products, categories: c, loading: false, error: null });
@@ -58,7 +59,7 @@ function AuthProvider({ children }) {
     if (!getToken()) return;
     api('/auth/me')
       .then((d) => setUser(d.user))
-      .catch(() => setToken(null))
+      .catch((error) => { if (error.status === 401) setToken(null); })
       .finally(() => setReady(true));
   }, []);
   const value = useMemo(() => ({

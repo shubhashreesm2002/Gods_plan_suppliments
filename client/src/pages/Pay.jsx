@@ -16,8 +16,11 @@ export default function Pay() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    document.title = 'Secure payment — Gods Plan Supplement';
-    api(`/orders/${id}`, { orderId: id }).then(setOrder).catch((e) => setError(e.message));
+    document.title = 'Demo payment — Gods Plan Supplement';
+    api('/store-config').then((config) => {
+      if (!config.demoPayments) throw new Error('Online payments are unavailable.');
+      return api(`/orders/${id}`, { orderId: id });
+    }).then(setOrder).catch((e) => setError(e.message));
   }, [id]);
 
   const finish = async (outcome) => {
@@ -28,7 +31,7 @@ export default function Pay() {
     } catch (e) { setError(e.message); setBusy(false); }
   };
 
-  if (error) return <div className="container empty"><h2>PAYMENT UNAVAILABLE</h2><p className="muted">{error}</p><Link to="/" className="btn btn--gold">Go home</Link></div>;
+  if (error) return <div className="container empty"><h2>PAYMENT UNAVAILABLE</h2><p className="muted">{error}</p><Link to={`/order/${id}`} className="btn btn--gold">View order</Link></div>;
   if (!order) return <div className="container gateway"><div className="skeleton" style={{ height: 420 }} /></div>;
   if (order.status !== 'pending_payment') {
     return <div className="container empty"><h2>NOTHING TO PAY</h2><p className="muted">Order {order.number} is {order.status.replace('_', ' ')}.</p><Link to={`/order/${id}`} className="btn btn--gold">View order</Link></div>;

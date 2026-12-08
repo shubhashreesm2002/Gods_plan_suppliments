@@ -1,40 +1,59 @@
-// Netlify Function that runs the Express API (and serves admin-uploaded images).
-// Data is kept in Netlify Blobs instead of the local JSON file.
 import serverless from 'serverless-http';
-import { connectLambda, getStore } from '@netlify/blobs';
-
-process.env.SERVERLESS = '1';
-const { useRemote, hydrate, flush } = await import('../../server/db.js');
-const { default: app, ensureAdmin } = await import('../../server/index.js');
-
-const PREFIX = '/.netlify/functions/api';
-
-useRemote({
-  getData: () => getStore({ name: 'store-data', consistency: 'strong' }).get('db', { type: 'json' }),
-  setData: (doc) => getStore({ name: 'store-data', consistency: 'strong' }).setJSON('db', doc),
-  putUpload: (name, buf, contentType) => getStore('uploads').set(name, buf, { metadata: { contentType } }),
-  getUpload: async (name) => {
-    const hit = await getStore('uploads').getWithMetadata(name, { type: 'arrayBuffer' });
-    return hit ? { buf: Buffer.from(hit.data), contentType: hit.metadata?.contentType } : null;
-  },
-});
+import { getStore } from '@netlify/blobs';
+import { StoreConflict, withRemote } from '../../server/db.js';
+import app from '../../server/index.js';
 
 const run = serverless(app, { binary: ['image/*'] });
 
-// One request at a time per instance, so a request never sees another one's half-applied changes.
-let queue = Promise.resolve();
+export const config = { path: ['/api', '/api/*', '/uploads/*'] };
 
-export const handler = (event, context) => {
-  connectLambda(event);
-  // Requests arrive here through redirects in netlify.toml; make sure Express sees the original path.
-  if (event.path?.startsWith(PREFIX)) event.path = event.path.slice(PREFIX.length) || '/';
-  const job = queue.then(async () => {
-    await hydrate();
-    ensureAdmin();
-    const res = await run(event, context);
-    await flush();
-    return res;
-  });
-  queue = job.catch(() => {});
-  return job;
+const privateHeaders = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
+
+export default async function handler(request, context) {
+  const url = new URL(request.url);
+  const isRead = ['GET', 'HEAD'].includes(request.method);
+  if (url.pathname === '/api/health' && isRead) {
+    return request.method === 'HEAD'
+      ? new Response(null, { headers: privateHeaders })
+      : Response.json({ ok: true }, { headers: privateHeaders });
+  }
+
+  try {
+    const store = () => getStore({ name: 'store-data', consistency: 'strong' });
+    const result = await withRemote({
+      getData: () => store().getWithMetadata('db', { type: 'json' }),
+      setData: (doc, etag) => store().setJSON('db', doc, etag ? { onlyIfMatch: etag } : { onlyIfNew: true }),
+      putUpload: (name, buf, contentType) => getStore('uploads').set(name, buf, { metadata: { contentType } }),
+      getUpload: async (name) => {
+        const hit = await getStore('uploads').getWithMetadata(name, { type: 'arrayBuffer' });
+        return hit ? { buf: Buffer.from(hit.data), contentType: hit.metadata?.contentType } : null;
+      },
+    }, async () => run({
+      version: '2.0',
+      rawPath: url.pathname,
+      rawQueryString: url.search.slice(1),
+      headers: Object.fromEntries(request.headers),
+      requestContext: { http: { method: request.method, sourceIp: context.ip } },
+      body: request.body ? Buffer.from(await request.arrayBuffer()) : '',
+    }), { loadData: !url.pathname.startsWith('/uploads/') });
+
+    const headers = new Headers(result.headers);
+    for (const [name, value] of Object.entries(privateHeaders)) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
+    for (const cookie of result.cookies) headers.append('Set-Cookie', cookie);
+    const body = request.method === 'HEAD' || [204, 205, 304].includes(result.statusCode)
+      ? null
+      : Buffer.from(result.body, result.isBase64Encoded ? 'base64' : 'utf8');
+    return new Response(body, { status: result.statusCode, headers });
+  } catch (error) {
+    if (error instanceof StoreConflict) {
+      return Response.json({ error: 'The store changed while processing your request. Please try again.' }, { status: 409, headers: privateHeaders });
+    }
+    console.error('Store API request failed:', error?.name);
+    return Response.json({ error: 'The store is temporarily unavailable. Please try again.' }, { status: 503, headers: privateHeaders });
+  }
+}

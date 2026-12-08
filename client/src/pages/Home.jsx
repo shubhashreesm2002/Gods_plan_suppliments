@@ -66,7 +66,7 @@ function Newsletter() {
 }
 
 export default function Home() {
-  const { products, loading, error } = useCatalog();
+  const { products, loading, error, reload } = useCatalog();
   const [tab, setTab] = useState('all');
   const byId = (id) => products.find((p) => p.id === id);
   const hero = HERO_ORDER.map(byId).filter(Boolean);
@@ -83,7 +83,7 @@ export default function Home() {
   return (
     <>
       <HeroSlider products={heroProducts} />
-      {error && <div className="container" style={{ paddingTop: 24 }}><p className="form-error">{error}</p></div>}
+      {error && <div className="container" style={{ paddingTop: 24 }}><p className="form-error" role="alert">{error}</p><button className="btn btn--outline" onClick={reload}>Retry catalog</button></div>}
 
       <div className="marquee" aria-label="Store offers">
         <div className="marquee__track">

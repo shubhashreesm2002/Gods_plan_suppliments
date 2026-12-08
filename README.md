@@ -39,13 +39,13 @@ Log in at `/account` with the admin account to see the **Admin dashboard** link,
 
 ## Deploy on Netlify
 
-The repo is ready for Netlify: `netlify.toml` builds the React app into `client/dist`, and the Express API runs as a Netlify Function (`netlify/functions/api.mjs`). On Netlify, store data and admin-uploaded images are kept in **Netlify Blobs** instead of local files.
+`netlify.toml` builds the React app into `client/dist`. A Netlify Function (`netlify/functions/api.mjs`) handles `/api` and `/uploads` before the SPA fallback. Store data and admin-uploaded images remain in **Netlify Blobs**. To test both parts locally against Netlify's emulators, run `netlify dev --port 8889 --offline` after installing the root and client dependencies.
 
 1. In Netlify, choose **Add new project → Import an existing project → GitHub**, and pick this repository. The build settings are read from `netlify.toml`; leave them as they are.
-2. Under **Environment variables**, add `ADMIN_EMAIL` and `ADMIN_PASSWORD` (at least 8 characters). The admin account is created on the first request.
+2. Under **Environment variables**, add `ADMIN_EMAIL` and `ADMIN_PASSWORD` (at least 8 characters). The admin account is bootstrapped on the first login or registration request.
 3. Deploy. Every push to `main` redeploys automatically.
 
-Limitation: the store data lives in a single Blobs entry, so two orders written at exactly the same moment from different function instances can overwrite each other. That's fine for a demo or a small shop; for real volume, move to a database such as Netlify DB/Postgres.
+Public catalog responses are edge-cached for up to 30 seconds; checkout always revalidates price and stock against current data. Account, tracking, and checkout responses aren't shared-cached. The existing store data is one Blob: concurrent writes are checked by version, and a losing request returns `409` instead of overwriting the winning request. For sustained write traffic, migrate the catalog and orders to transactional Netlify Database storage.
 
 ## What's included
 
@@ -59,7 +59,7 @@ Limitation: the store data lives in a single Blobs entry, so two orders written 
   - persistent cart drawer and a free-shipping meter (free over ₹999, otherwise ₹79);
   - coupons `GODSPLAN10` (10% off, up to ₹500) and `FIRSTGAIN` (₹200 off over ₹1,999);
   - validated address form;
-  - online payment or cash on delivery (COD only up to ₹10,000).
+  - cash on delivery (up to ₹10,000); online payment simulation is opt-in for local development only.
 - **Orders**:
   - stock is reserved when an order is placed and returned when the order is cancelled or the payment fails;
   - order page with a status timeline and cancellation;
@@ -78,7 +78,7 @@ Limitation: the store data lives in a single Blobs entry, so two orders written 
 
 ## Before going live
 
-- **Payments are in demo mode.** `/pay/:id` simulates the gateway; no money moves and no card or UPI data is collected. Replace it with Razorpay or Stripe: create the gateway order in `POST /api/orders/:id/pay` and verify the webhook signature before marking the order paid.
-- **Data lives in `server/data/db.json`.** Delete that file to reset the store to its seed data. For real traffic, move to a database such as Postgres.
+- **Online payments are disabled on Netlify.** To exercise the simulation on the standalone local server, set `ENABLE_DEMO_PAYMENTS=1` in `server/.env`. Enable real online checkout only after integrating a payment provider and verifying signed payment webhooks server-side.
+- **Standalone data lives in `server/data/db.json`.** Deleting it resets only your local standalone store.
 - **Emails are not sent yet.** Confirmations are shown on screen; connect an email provider for order emails.
 - **Product images** are in `client/public/images`. Images uploaded through admin are saved to `server/uploads`.

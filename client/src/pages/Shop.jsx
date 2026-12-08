@@ -21,7 +21,7 @@ const SORTS = [
 ];
 
 export default function Shop() {
-  const { products, categories, loading } = useCatalog();
+  const { products, categories, loading, error, reload } = useCatalog();
   const [params, setParams] = useSearchParams();
   const [showFilters, setShowFilters] = useState(false);
   const category = params.get('category') || '';
@@ -127,6 +127,8 @@ export default function Shop() {
           )}
           {loading ? (
             <div className="product-grid product-grid--3">{[0, 1, 2].map((i) => <div key={i} className="skeleton" style={{ height: 470 }} />)}</div>
+          ) : error ? (
+            <div className="panel empty"><p className="form-error" role="alert">{error}</p><button className="btn btn--outline" onClick={reload}>Retry catalog</button></div>
           ) : results.length ? (
             <div className="product-grid product-grid--3">{results.map((l) => <ProductCard key={l.key} product={l.product} variant={l.variant} />)}</div>
           ) : cat && !cat.count ? (
